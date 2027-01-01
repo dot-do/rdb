@@ -52,11 +52,21 @@ export function initSchema(sql: SqlStorage): void {
  * Initialize schema for async SQL storage (D1)
  */
 export async function initSchemaAsync(sql: AsyncSqlStorage): Promise<void> {
-  // D1 requires individual statements
-  const statements = SCHEMA_SQL.split(';')
+  // D1 requires executing statements individually as single-line SQL
+  // First remove all SQL comments, then split by semicolon
+  const cleanedSQL = SCHEMA_SQL
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('--'))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+
+  // Split by semicolon and filter empty statements
+  const statements = cleanedSQL
+    .split(';')
     .map((s) => s.trim())
     .filter((s) => s.length > 0)
 
+  // Execute each statement individually
   for (const stmt of statements) {
     await sql.exec(stmt)
   }

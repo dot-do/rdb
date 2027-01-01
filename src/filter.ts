@@ -4,6 +4,7 @@
  */
 
 import type { Filter, FilterValue, SqlStorageValue } from './types.js'
+import { InvalidFilterError } from './errors.js'
 
 /**
  * Compiled filter result
@@ -11,6 +12,34 @@ import type { Filter, FilterValue, SqlStorageValue } from './types.js'
 export interface CompiledFilter {
   where: string
   params: SqlStorageValue[]
+}
+
+/**
+ * Type guard: Check if value is a valid SqlStorageValue
+ * SqlStorageValue = string | number | null | ArrayBuffer
+ */
+function isSqlStorageValue(value: unknown): value is SqlStorageValue {
+  return typeof value === 'string' || typeof value === 'number' || value === null || value instanceof ArrayBuffer
+}
+
+/**
+ * Convert an array of unknown values to SqlStorageValue[]
+ * Filters out any non-SqlStorageValue items (in practice, filter values should be valid)
+ */
+function toSqlStorageValues(arr: unknown[]): SqlStorageValue[] {
+  return arr.filter(isSqlStorageValue)
+}
+
+/**
+ * Add a value to params if it's a valid SqlStorageValue
+ * Returns true if the value was added, false otherwise
+ */
+function pushParam(params: SqlStorageValue[], value: unknown): boolean {
+  if (isSqlStorageValue(value)) {
+    params.push(value)
+    return true
+  }
+  return false
 }
 
 /**
@@ -30,8 +59,19 @@ function compileCondition(field: string, value: FilterValue, params: SqlStorageV
   const jsonPath = field.includes('.') ? `json_extract(data, '$.${field}')` : `json_extract(data, '$.${field}')`
 
   if (!isOperator(value)) {
-    // Direct equality
-    params.push(value as SqlStorageValue)
+    // Direct equality - handle special types
+    if (value === null) {
+      // SQL uses IS NULL for null comparisons
+      return `${jsonPath} IS NULL`
+    }
+    if (typeof value === 'boolean') {
+      // SQLite json_extract returns 1 for true and 0 for false
+      return `${jsonPath} = ${value ? 1 : 0}`
+    }
+    // Type guard narrows value to SqlStorageValue (string | number | ArrayBuffer)
+    if (isSqlStorageValue(value)) {
+      params.push(value)
+    }
     return `${jsonPath} = ?`
   }
 
@@ -40,39 +80,39 @@ function compileCondition(field: string, value: FilterValue, params: SqlStorageV
   for (const [op, opValue] of Object.entries(value)) {
     switch (op) {
       case '$eq':
-        params.push(opValue as SqlStorageValue)
+        pushParam(params, opValue)
         conditions.push(`${jsonPath} = ?`)
         break
 
       case '$ne':
-        params.push(opValue as SqlStorageValue)
+        pushParam(params, opValue)
         conditions.push(`${jsonPath} != ?`)
         break
 
       case '$gt':
-        params.push(opValue as SqlStorageValue)
+        pushParam(params, opValue)
         conditions.push(`${jsonPath} > ?`)
         break
 
       case '$gte':
-        params.push(opValue as SqlStorageValue)
+        pushParam(params, opValue)
         conditions.push(`${jsonPath} >= ?`)
         break
 
       case '$lt':
-        params.push(opValue as SqlStorageValue)
+        pushParam(params, opValue)
         conditions.push(`${jsonPath} < ?`)
         break
 
       case '$lte':
-        params.push(opValue as SqlStorageValue)
+        pushParam(params, opValue)
         conditions.push(`${jsonPath} <= ?`)
         break
 
       case '$in':
         if (Array.isArray(opValue) && opValue.length > 0) {
           const placeholders = opValue.map(() => '?').join(', ')
-          params.push(...(opValue as SqlStorageValue[]))
+          params.push(...toSqlStorageValues(opValue))
           conditions.push(`${jsonPath} IN (${placeholders})`)
         } else {
           conditions.push('0') // Empty $in matches nothing
@@ -82,14 +122,16 @@ function compileCondition(field: string, value: FilterValue, params: SqlStorageV
       case '$nin':
         if (Array.isArray(opValue) && opValue.length > 0) {
           const placeholders = opValue.map(() => '?').join(', ')
-          params.push(...(opValue as SqlStorageValue[]))
+          params.push(...toSqlStorageValues(opValue))
           conditions.push(`${jsonPath} NOT IN (${placeholders})`)
+        } else {
+          // Empty $nin matches everything - use always-true condition
+          conditions.push('1')
         }
-        // Empty $nin matches everything (no condition added)
         break
 
       case '$regex':
-        params.push(opValue as SqlStorageValue)
+        pushParam(params, opValue)
         conditions.push(`${jsonPath} REGEXP ?`)
         break
 
@@ -102,7 +144,7 @@ function compileCondition(field: string, value: FilterValue, params: SqlStorageV
         break
 
       default:
-        throw new Error(`Unknown filter operator: ${op}`)
+        throw new InvalidFilterError(op)
     }
   }
 

@@ -15,22 +15,14 @@ import type {
 } from './types.js'
 import { initSchemaAsync } from './schema.js'
 import { compileFilter } from './filter.js'
-
-/**
- * Generate a unique ID
- */
-function generateId(): string {
-  const timestamp = Date.now().toString(36)
-  const random = Math.random().toString(36).substring(2, 8)
-  return `${timestamp}_${random}`
-}
-
-/**
- * Get current ISO timestamp
- */
-function now(): string {
-  return new Date().toISOString()
-}
+import { generateId, now, validateOrderBy, validateOrder, formatEntity } from './core.js'
+import {
+  validateTypeName,
+  validateEntityId,
+  validateRelationName,
+  validateFilter,
+} from './validation.js'
+import { EntityNotFoundError } from './errors.js'
 
 /**
  * RDB for D1 - Async relational database with _data and _rels tables
@@ -57,6 +49,8 @@ export class RDB_D1 implements DBProviderExtended {
    * Get entity by type and ID
    */
   async get(type: string, id: string): Promise<Entity | null> {
+    validateTypeName(type)
+    validateEntityId(id)
     await this.ensureSchema()
 
     const stmt = this.db.prepare(`SELECT id, type, data, created_at, updated_at FROM _data WHERE type = ? AND id = ?`)
@@ -64,26 +58,20 @@ export class RDB_D1 implements DBProviderExtended {
 
     if (!result) return null
 
-    return {
-      id: result.id,
-      type: result.type,
-      ...JSON.parse(result.data),
-      _created_at: result.created_at,
-      _updated_at: result.updated_at,
-    }
+    return formatEntity(result)
   }
 
   /**
    * List entities by type
    */
   async list(type: string, options: ListOptions = {}): Promise<Entity[]> {
+    validateTypeName(type)
     await this.ensureSchema()
 
-    const { limit = 100, offset = 0, orderBy = 'created_at', order = 'desc' } = options
+    const { limit = 100, offset = 0, orderBy, order } = options
 
-    // Validate orderBy to prevent SQL injection
-    const validOrderBy = ['created_at', 'updated_at', 'id'].includes(orderBy) ? orderBy : 'created_at'
-    const validOrder = order === 'asc' ? 'ASC' : 'DESC'
+    const validOrderBy = validateOrderBy(orderBy)
+    const validOrder = validateOrder(order)
 
     const stmt = this.db.prepare(
       `SELECT id, type, data, created_at, updated_at FROM _data
@@ -93,26 +81,22 @@ export class RDB_D1 implements DBProviderExtended {
     )
     const { results } = await stmt.bind(type, limit, offset).all()
 
-    return (results as DataRow[]).map((row) => ({
-      id: row.id,
-      type: row.type,
-      ...JSON.parse(row.data),
-      _created_at: row.created_at,
-      _updated_at: row.updated_at,
-    }))
+    return (results as DataRow[]).map(formatEntity)
   }
 
   /**
    * Search entities by type and filter
    */
   async search(type: string, filter: Filter, options: SearchOptions = {}): Promise<Entity[]> {
+    validateTypeName(type)
+    validateFilter(filter)
     await this.ensureSchema()
 
-    const { limit = 100, offset = 0, orderBy = 'created_at', order = 'desc' } = options
+    const { limit = 100, offset = 0, orderBy, order } = options
     const { where, params } = compileFilter(filter)
 
-    const validOrderBy = ['created_at', 'updated_at', 'id'].includes(orderBy) ? orderBy : 'created_at'
-    const validOrder = order === 'asc' ? 'ASC' : 'DESC'
+    const validOrderBy = validateOrderBy(orderBy)
+    const validOrder = validateOrder(order)
 
     const stmt = this.db.prepare(
       `SELECT id, type, data, created_at, updated_at FROM _data
@@ -122,19 +106,17 @@ export class RDB_D1 implements DBProviderExtended {
     )
     const { results } = await stmt.bind(type, ...params, limit, offset).all()
 
-    return (results as DataRow[]).map((row) => ({
-      id: row.id,
-      type: row.type,
-      ...JSON.parse(row.data),
-      _created_at: row.created_at,
-      _updated_at: row.updated_at,
-    }))
+    return (results as DataRow[]).map(formatEntity)
   }
 
   /**
    * Create a new entity
    */
   async create(type: string, data: Record<string, unknown>, id?: string): Promise<Entity> {
+    validateTypeName(type)
+    if (id !== undefined) {
+      validateEntityId(id)
+    }
     await this.ensureSchema()
 
     const entityId = id || generateId()
@@ -159,12 +141,14 @@ export class RDB_D1 implements DBProviderExtended {
    * Update an existing entity
    */
   async update(type: string, id: string, data: Record<string, unknown>): Promise<Entity> {
+    validateTypeName(type)
+    validateEntityId(id)
     await this.ensureSchema()
 
     // Get existing entity
     const existing = await this.get(type, id)
     if (!existing) {
-      throw new Error(`Entity not found: ${type}/${id}`)
+      throw new EntityNotFoundError(type, id)
     }
 
     // Merge data
@@ -189,6 +173,8 @@ export class RDB_D1 implements DBProviderExtended {
    * Delete an entity and its relationships
    */
   async delete(type: string, id: string): Promise<void> {
+    validateTypeName(type)
+    validateEntityId(id)
     await this.ensureSchema()
 
     // Batch delete entity and relationships
@@ -210,6 +196,11 @@ export class RDB_D1 implements DBProviderExtended {
     toId: string,
     metadata?: Record<string, unknown>
   ): Promise<void> {
+    validateTypeName(_fromType)
+    validateEntityId(fromId)
+    validateRelationName(relation)
+    validateTypeName(_toType)
+    validateEntityId(toId)
     await this.ensureSchema()
 
     const timestamp = now()
@@ -225,6 +216,11 @@ export class RDB_D1 implements DBProviderExtended {
    * Remove a relationship
    */
   async unrelate(_fromType: string, fromId: string, relation: string, _toType: string, toId: string): Promise<void> {
+    validateTypeName(_fromType)
+    validateEntityId(fromId)
+    validateRelationName(relation)
+    validateTypeName(_toType)
+    validateEntityId(toId)
     await this.ensureSchema()
 
     const stmt = this.db.prepare(`DELETE FROM _rels WHERE from_id = ? AND relation = ? AND to_id = ?`)
@@ -235,6 +231,9 @@ export class RDB_D1 implements DBProviderExtended {
    * Get related entities
    */
   async related(type: string, id: string, relation: string, options: RelatedOptions = {}): Promise<Entity[]> {
+    validateTypeName(type)
+    validateEntityId(id)
+    validateRelationName(relation)
     await this.ensureSchema()
 
     const { direction = 'outgoing', limit = 100, offset = 0 } = options
@@ -279,20 +278,22 @@ export class RDB_D1 implements DBProviderExtended {
     )
     const { results } = await stmt.bind(...relatedIds).all()
 
-    return (results as DataRow[]).map((row) => ({
-      id: row.id,
-      type: row.type,
-      ...JSON.parse(row.data),
-      _created_at: row.created_at,
-      _updated_at: row.updated_at,
-    }))
+    return (results as DataRow[]).map(formatEntity)
   }
 
   /**
    * Traverse relationships (multi-hop)
    */
   async traverse(type: string, id: string, relations: string[], options: TraverseOptions = {}): Promise<Entity[]> {
+    validateTypeName(type)
+    validateEntityId(id)
+    for (const relation of relations) {
+      validateRelationName(relation)
+    }
     await this.ensureSchema()
+
+    // If no relations to traverse, return empty
+    if (relations.length === 0) return []
 
     const { maxDepth = relations.length, direction = 'outgoing' } = options
 
@@ -345,12 +346,6 @@ export class RDB_D1 implements DBProviderExtended {
     )
     const { results } = await stmt.bind(...currentIds).all()
 
-    return (results as DataRow[]).map((row) => ({
-      id: row.id,
-      type: row.type,
-      ...JSON.parse(row.data),
-      _created_at: row.created_at,
-      _updated_at: row.updated_at,
-    }))
+    return (results as DataRow[]).map(formatEntity)
   }
 }

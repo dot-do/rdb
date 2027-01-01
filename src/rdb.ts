@@ -4,6 +4,7 @@
 
 import type {
   Entity,
+  DataRow,
   ListOptions,
   Filter,
   SearchOptions,
@@ -12,34 +13,43 @@ import type {
   DBProviderExtended,
   SqlStorage,
 } from './types.js'
-
-/**
- * Internal row type for _data table
- */
-interface DataRow {
-  id: string
-  type: string
-  data: string
-  created_at: string
-  updated_at: string
-}
+import { EntityNotFoundError, DataCorruptionError } from './errors.js'
 import { initSchema } from './schema.js'
 import { compileFilter } from './filter.js'
+import { generateId, now, validateOrderBy, validateOrder } from './core.js'
+import {
+  validateTypeName,
+  validateEntityId,
+  validateRelationName,
+  validateFilter,
+} from './validation.js'
 
 /**
- * Generate a unique ID
+ * Safely parse JSON data from a row, throwing DataCorruptionError on failure
  */
-function generateId(): string {
-  const timestamp = Date.now().toString(36)
-  const random = Math.random().toString(36).substring(2, 8)
-  return `${timestamp}_${random}`
+function parseEntityData(row: DataRow): Record<string, unknown> {
+  try {
+    return JSON.parse(row.data) as Record<string, unknown>
+  } catch (e) {
+    throw new DataCorruptionError(
+      `Failed to parse entity data for ${row.type}/${row.id}`,
+      e instanceof Error ? e : undefined
+    )
+  }
 }
 
 /**
- * Get current ISO timestamp
+ * Format a DataRow into an Entity with error handling
  */
-function now(): string {
-  return new Date().toISOString()
+function formatEntity(row: DataRow): Entity {
+  const data = parseEntityData(row)
+  return {
+    ...data,
+    id: row.id,
+    type: row.type,
+    _created_at: row.created_at,
+    _updated_at: row.updated_at,
+  }
 }
 
 /**
@@ -69,6 +79,8 @@ export class RDB implements DBProviderExtended {
    * Get entity by type and ID
    */
   async get(type: string, id: string): Promise<Entity | null> {
+    validateTypeName(type)
+    validateEntityId(id)
     this.ensureSchema()
 
     const results = this.sql
@@ -77,27 +89,20 @@ export class RDB implements DBProviderExtended {
 
     if (results.length === 0) return null
 
-    const result = results[0]
-    return {
-      id: result.id,
-      type: result.type,
-      ...JSON.parse(result.data),
-      _created_at: result.created_at,
-      _updated_at: result.updated_at,
-    }
+    return formatEntity(results[0])
   }
 
   /**
    * List entities by type
    */
   async list(type: string, options: ListOptions = {}): Promise<Entity[]> {
+    validateTypeName(type)
     this.ensureSchema()
 
-    const { limit = 100, offset = 0, orderBy = 'created_at', order = 'desc' } = options
+    const { limit = 100, offset = 0, orderBy, order } = options
 
-    // Validate orderBy to prevent SQL injection
-    const validOrderBy = ['created_at', 'updated_at', 'id'].includes(orderBy) ? orderBy : 'created_at'
-    const validOrder = order === 'asc' ? 'ASC' : 'DESC'
+    const validOrderBy = validateOrderBy(orderBy)
+    const validOrder = validateOrder(order)
 
     const results = this.sql
       .exec<DataRow>(
@@ -111,26 +116,22 @@ export class RDB implements DBProviderExtended {
       )
       .toArray()
 
-    return results.map((row) => ({
-      id: row.id,
-      type: row.type,
-      ...JSON.parse(row.data),
-      _created_at: row.created_at,
-      _updated_at: row.updated_at,
-    }))
+    return results.map(formatEntity)
   }
 
   /**
    * Search entities by type and filter
    */
   async search(type: string, filter: Filter, options: SearchOptions = {}): Promise<Entity[]> {
+    validateTypeName(type)
+    validateFilter(filter)
     this.ensureSchema()
 
-    const { limit = 100, offset = 0, orderBy = 'created_at', order = 'desc' } = options
+    const { limit = 100, offset = 0, orderBy, order } = options
     const { where, params } = compileFilter(filter)
 
-    const validOrderBy = ['created_at', 'updated_at', 'id'].includes(orderBy) ? orderBy : 'created_at'
-    const validOrder = order === 'asc' ? 'ASC' : 'DESC'
+    const validOrderBy = validateOrderBy(orderBy)
+    const validOrder = validateOrder(order)
 
     const results = this.sql
       .exec<DataRow>(
@@ -145,19 +146,17 @@ export class RDB implements DBProviderExtended {
       )
       .toArray()
 
-    return results.map((row) => ({
-      id: row.id,
-      type: row.type,
-      ...JSON.parse(row.data),
-      _created_at: row.created_at,
-      _updated_at: row.updated_at,
-    }))
+    return results.map(formatEntity)
   }
 
   /**
    * Create a new entity
    */
   async create(type: string, data: Record<string, unknown>, id?: string): Promise<Entity> {
+    validateTypeName(type)
+    if (id !== undefined) {
+      validateEntityId(id)
+    }
     this.ensureSchema()
 
     const entityId = id || generateId()
@@ -186,12 +185,14 @@ export class RDB implements DBProviderExtended {
    * Update an existing entity
    */
   async update(type: string, id: string, data: Record<string, unknown>): Promise<Entity> {
+    validateTypeName(type)
+    validateEntityId(id)
     this.ensureSchema()
 
     // Get existing entity
     const existing = await this.get(type, id)
     if (!existing) {
-      throw new Error(`Entity not found: ${type}/${id}`)
+      throw new EntityNotFoundError(type, id)
     }
 
     // Merge data
@@ -215,6 +216,8 @@ export class RDB implements DBProviderExtended {
    * Delete an entity and its relationships
    */
   async delete(type: string, id: string): Promise<void> {
+    validateTypeName(type)
+    validateEntityId(id)
     this.ensureSchema()
 
     // Delete entity
@@ -235,6 +238,11 @@ export class RDB implements DBProviderExtended {
     toId: string,
     metadata?: Record<string, unknown>
   ): Promise<void> {
+    validateTypeName(_fromType)
+    validateEntityId(fromId)
+    validateRelationName(relation)
+    validateTypeName(_toType)
+    validateEntityId(toId)
     this.ensureSchema()
 
     const timestamp = now()
@@ -254,6 +262,11 @@ export class RDB implements DBProviderExtended {
    * Remove a relationship
    */
   async unrelate(_fromType: string, fromId: string, relation: string, _toType: string, toId: string): Promise<void> {
+    validateTypeName(_fromType)
+    validateEntityId(fromId)
+    validateRelationName(relation)
+    validateTypeName(_toType)
+    validateEntityId(toId)
     this.ensureSchema()
 
     this.sql.exec(`DELETE FROM _rels WHERE from_id = ? AND relation = ? AND to_id = ?`, fromId, relation, toId)
@@ -263,6 +276,9 @@ export class RDB implements DBProviderExtended {
    * Get related entities
    */
   async related(type: string, id: string, relation: string, options: RelatedOptions = {}): Promise<Entity[]> {
+    validateTypeName(type)
+    validateEntityId(id)
+    validateRelationName(relation)
     this.ensureSchema()
 
     const { direction = 'outgoing', limit = 100, offset = 0 } = options
@@ -304,20 +320,30 @@ export class RDB implements DBProviderExtended {
       .exec<DataRow>(`SELECT id, type, data, created_at, updated_at FROM _data WHERE id IN (${placeholders})`, ...relatedIds)
       .toArray()
 
-    return results.map((row) => ({
-      id: row.id,
-      type: row.type,
-      ...JSON.parse(row.data),
-      _created_at: row.created_at,
-      _updated_at: row.updated_at,
-    }))
+    return results.map(formatEntity)
   }
 
   /**
    * Traverse relationships (multi-hop)
+   *
+   * @param type - The type of the starting entity
+   * @param id - The ID of the starting entity
+   * @param relations - Array of relation names to traverse in order
+   * @param options - Traversal options (maxDepth, direction)
+   * @returns Array of entities found at the end of traversal. Empty array if relations is empty.
    */
   async traverse(type: string, id: string, relations: string[], options: TraverseOptions = {}): Promise<Entity[]> {
+    validateTypeName(type)
+    validateEntityId(id)
+    for (const relation of relations) {
+      validateRelationName(relation)
+    }
     this.ensureSchema()
+
+    // Empty relations array means no traversal - return empty result
+    if (relations.length === 0) {
+      return []
+    }
 
     const { maxDepth = relations.length, direction = 'outgoing' } = options
 
@@ -369,12 +395,6 @@ export class RDB implements DBProviderExtended {
       .exec<DataRow>(`SELECT id, type, data, created_at, updated_at FROM _data WHERE id IN (${placeholders})`, ...currentIds)
       .toArray()
 
-    return results.map((row) => ({
-      id: row.id,
-      type: row.type,
-      ...JSON.parse(row.data),
-      _created_at: row.created_at,
-      _updated_at: row.updated_at,
-    }))
+    return results.map(formatEntity)
   }
 }

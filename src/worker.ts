@@ -14,7 +14,6 @@ import type {
   RelatedOptions,
   TraverseOptions,
   DBProviderExtended,
-  SqlStorage,
 } from './types.js'
 import { RDB } from './rdb.js'
 
@@ -33,7 +32,8 @@ export class RDBObject extends DurableObject<Env> implements DBProviderExtended 
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
-    this.rdb = new RDB(ctx.storage.sql as unknown as SqlStorage)
+    // ctx.storage.sql is Cloudflare's SqlStorage which is compatible with our SqlStorage interface
+    this.rdb = new RDB(ctx.storage.sql)
   }
 
   async get(type: string, id: string): Promise<Entity | null> {

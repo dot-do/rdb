@@ -283,6 +283,42 @@ interface DBProvider {
 }
 ```
 
+## Integration with ai-database
+
+Use rdb as the storage backend for [ai-database](https://github.com/ai-primitives/primitives.org.ai/tree/main/packages/ai-database) to get schema-first operations with relationship operators:
+
+```typescript
+import { setProvider, DB } from 'ai-database'
+import { RDB } from '@dotdo/rdb'
+
+// Create adapter (see ai-database docs for full adapter code)
+class RDBProviderAdapter {
+  constructor(sqlStorage: SqlStorage) {
+    this.rdb = new RDB(sqlStorage)
+  }
+  // ... implement DBProvider interface
+}
+
+// In your Durable Object
+export class MyDO extends DurableObject {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    setProvider(new RDBProviderAdapter(ctx.storage.sql))
+  }
+}
+
+// Use ai-database schema with exact operators
+const { db } = DB({
+  Post: { title: 'string', author: '->Author.posts' },
+  Author: { name: 'string' },
+})
+
+const author = await db.Author.create({ name: 'Alice' })
+const post = await db.Post.create({ title: 'Hello', author: author.$id })
+```
+
+**Note**: rdb does not support semantic search. Use exact operators (`->`, `<-`) instead of fuzzy operators (`~>`, `<~`), or use MemoryProvider for semantic matching.
+
 ## Why Not...?
 
 | Database | Why rdb instead |

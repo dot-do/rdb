@@ -19,5 +19,13 @@
       "tag": "v1",
       "new_sqlite_classes": ["RDBObject"]
     }
+  ],
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "rdb-test",
+      "database_id": "local"
+    }
   ]
 }

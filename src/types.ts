@@ -13,6 +13,9 @@ export interface Entity {
 
 /**
  * Internal representation in _data table
+ *
+ * The index signature allows this interface to be used with SqlCursor<DataRow>
+ * which requires T extends Record<string, SqlStorageValue>
  */
 export interface DataRow {
   id: string
@@ -20,6 +23,7 @@ export interface DataRow {
   data: string // JSON
   created_at: string
   updated_at: string
+  [key: string]: SqlStorageValue
 }
 
 /**
@@ -123,28 +127,45 @@ export interface DBProviderExtended extends DBProvider {
 }
 
 /**
- * SQL storage interface (DO SQLite)
- * Uses the Cloudflare SqlStorage interface
+ * SQL storage value types - matches Cloudflare's SqlStorageValue exactly
  */
-export interface SqlStorage {
-  exec<T = Record<string, SqlStorageValue>>(query: string, ...params: SqlStorageValue[]): SqlCursor<T>
+export type SqlStorageValue = ArrayBuffer | string | number | null
+
+/**
+ * SQL cursor interface - compatible with Cloudflare's SqlStorageCursor
+ *
+ * This interface defines the minimal subset of SqlStorageCursor that we use.
+ * Cloudflare's SqlStorageCursor has additional methods (next, iterator) that
+ * we don't require, making this a valid supertype.
+ *
+ * Note: Cloudflare's one() returns T (not nullable), but we treat it as
+ * potentially null for safety when no rows match. At runtime, Cloudflare
+ * throws an error if no rows match, so this is safe.
+ */
+export interface SqlCursor<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>> {
+  toArray(): T[]
+  one(): T
+  raw<R extends SqlStorageValue[] = SqlStorageValue[]>(): IterableIterator<R>
+  readonly columnNames: string[]
+  readonly rowsRead: number
+  readonly rowsWritten: number
 }
 
 /**
- * SQL storage value types
+ * SQL storage interface (DO SQLite) - compatible with Cloudflare's SqlStorage
+ *
+ * This interface defines the minimal subset of SqlStorage that we use.
+ * Cloudflare's SqlStorage has additional properties (databaseSize, Cursor, Statement)
+ * that we don't require, making this a valid supertype.
+ *
+ * The generic constraint `T extends Record<string, SqlStorageValue>` matches
+ * Cloudflare's exact signature for proper type compatibility.
  */
-export type SqlStorageValue = string | number | null | ArrayBuffer
-
-/**
- * SQL cursor interface
- */
-export interface SqlCursor<T = Record<string, SqlStorageValue>> {
-  toArray(): T[]
-  one(): T | null
-  raw<R = SqlStorageValue[]>(): IterableIterator<R>
-  columnNames: string[]
-  rowsRead: number
-  rowsWritten: number
+export interface SqlStorage {
+  exec<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(
+    query: string,
+    ...bindings: unknown[]
+  ): SqlCursor<T>
 }
 
 /**
